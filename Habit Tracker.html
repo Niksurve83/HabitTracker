@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Habit Tracker</title>
+<meta name="claude:search" content="A habit tracker for iPad and phones. Tick good habits, log slips on bad habits, see streaks and the last seven days, set due times and reminders.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light;--bg:#eef3f1;--card:#fff;--ink:#14302b;--mute:#5d736e;--good:#0f7b65;--bad:#b3364a;--line:#cfdcd8}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0e1b19;--card:#172724;--ink:#e6f1ee;--mute:#93aaa4;--good:#45c2a4;--bad:#f07b8c;--line:#2b423d}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0e1b19;--card:#172724;--ink:#e6f1ee;--mute:#93aaa4;--good:#45c2a4;--bad:#f07b8c;--line:#2b423d}
+*,*:before,*:after{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.4 -apple-system,system-ui,sans-serif}
+main{max-width:860px;margin:auto;padding:16px}
+h1{margin:0;font-size:28px}h2{font-size:19px;margin:22px 0 8px}
+.mute{color:var(--mute);font-size:14px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+button,input,select{font:inherit;min-height:44px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);padding:6px 14px}
+button.main{background:var(--good);border-color:var(--good);color:var(--bg);font-weight:600}
+.card{background:var(--card);border-radius:14px;padding:12px;margin-bottom:10px;border-left:6px solid var(--good)}
+.card.bad{border-color:var(--bad)}
+.card.late{outline:2px solid var(--bad)}
+.tick{width:52px;height:52px;font-size:26px;padding:0;flex:none}
+.on{background:var(--good);color:var(--bg)}.bad .on{background:var(--bad)}
+.grow{flex:1;min-width:150px}
+.streak{font-size:28px;font-weight:700;text-align:center}
+.week button{flex:1;padding:2px;min-width:38px;font-size:13px}
+.week{display:flex;gap:4px;margin-top:8px}
+dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:16px;width:min(460px,94vw)}
+dialog label{display:block;margin:10px 0;font-size:14px}dialog label>input,dialog select{display:block;width:100%}
+.days label{display:inline-block;margin:4px 8px 4px 0}
+#alert{position:fixed;left:12px;right:12px;bottom:0;margin-bottom:12px;padding:14px;padding-bottom:calc(14px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);border-radius:14px}
+[hidden]{display:none!important}
+progress{width:100%;accent-color:var(--good)}
+</style></head><body><main>
+<div class="row"><div class="grow"><h1>Today</h1><div class="mute" id="date"></div></div>
+<button id="add" class="main" disabled>Add habit</button></div>
+<progress id="prog" value="0" max="1"></progress><div class="mute" id="status">Loading…</div>
+<div id="list"></div>
+<div class="row" style="margin-top:20px"><button id="test">Test sound</button><button id="ics" hidden>Export alarms to Calendar</button></div>
+<p class="mute">In-app reminders only ring while this page is open on screen. For alarms when it’s closed, export to Calendar.</p>
+</main>
+<div id="alert" hidden><div id="amsg"></div><div class="row"><button id="snooze">Snooze 10 min</button><button id="dismiss">Dismiss</button></div></div>
+<dialog id="dlg"><h2 id="dtitle">Habit</h2>
+<label>Name<input id="f_name" maxlength="60"></label>
+<label>Type<select id="f_type"><option value="good">Do it (build)</option><option value="bad">Don’t do it (quit)</option></select></label>
+<label>Due time (optional)<input id="f_time" type="time"></label>
+<label>Remind me<select id="f_remind"><option value="-1">No alarm</option><option value="0">At due time</option><option value="5">5 min before</option><option value="15">15 min before</option><option value="30">30 min before</option><option value="60">1 hour before</option></select></label>
+<label>Alarm sound<select id="f_sound"><option value="chime">Chime</option><option value="beep">Beep</option><option value="urgent">Urgent</option></select></label>
+<div class="days" id="f_days"></div>
+<div class="row"><button class="main" id="save">Save habit</button><button id="cancel">Cancel</button><button id="del" hidden>Delete</button></div></dialog>
+<script>
+const $=id=>document.getElementById(id),D='SMTWTFS',BY=['SU','MO','TU','WE','TH','FR','SA'],KEY='habits-v1';
+let S={habits:[],updated:0},doc=null,dl=null,ready=false,edit=null,snoozed=[],fired={},ringing=null,ac=null,chain=Promise.resolve();
+const key=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const ago=n=>{const d=new Date();d.setHours(12,0,0,0);d.setDate(d.getDate()-n);return d};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+function streak(h){let n=0;for(let i=0;i<3650;i++){const d=ago(i),k=key(d);
+ if(h.type==='bad'){if(h.log[k]||k<h.created)break;n++;continue}
+ if(!h.days.includes(d.getDay()))continue;
+ if(h.log[k])n++;else if(i)break}return n}
+function render(){const now=new Date(),t=key(now),hm=now.toTimeString().slice(0,5);
+ $('date').textContent=now.toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long'});
+ let total=0,done=0,html='';
+ for(const type of ['good','bad']){const hs=S.habits.filter(h=>h.type===type).sort((a,b)=>(a.time||'99').localeCompare(b.time||'99'));
+  if(!hs.length)continue;html+='<h2>'+(type==='good'?'To do':'To avoid (tick only if you slipped)')+'</h2>';
+  for(const h of hs){const on=!!h.log[t],due=h.days.includes(now.getDay()),bad=type==='bad';
+   if(!bad&&due){total++;if(on)done++}
+   const late=!bad&&due&&!on&&h.time&&h.time<hm;
+   html+=`<div class="card ${bad?'bad':''} ${late?'late':''}" data-id="${esc(h.id)}"><div class="row">
+<button class="tick ${on?'on':''}" data-day="${t}" aria-pressed="${on}" aria-label="${bad?'I slipped':'Done'}: ${esc(h.name)}">${on?(bad?'✕':'✓'):''}</button>
+<div class="grow"><b>${esc(h.name)}</b><div class="mute">${h.time?'Due '+esc(h.time):'Any time'}${late?', overdue':''}${due?'':', not scheduled today'}</div></div>
+<div class="streak">${streak(h)}<div class="mute">${bad?'days clean':'streak'}</div></div><button data-edit>Edit</button></div><div class="week">`;
+   for(let i=6;i>=0;i--){const d=ago(i),k=key(d);html+=`<button class="${h.log[k]?'on':''}" data-day="${k}" aria-label="${k}">${D[d.getDay()]}<br>${d.getDate()}</button>`}
+   html+='</div></div>'}}
+ $('list').innerHTML=html||'<p>No habits yet. Tap “Add habit” to start.</p>';
+ $('prog').max=total||1;$('prog').value=done}
+function persist(){S.updated=Date.now();const c=JSON.parse(JSON.stringify(S));
+ try{localStorage.setItem(KEY,JSON.stringify(c))}catch(e){}
+ if(doc)chain=chain.then(()=>doc.set(c)).then(()=>$('status').textContent='Saved to your account').catch(()=>$('status').textContent='Cloud save failed. Saved on this device if the browser allows.');
+ render()}
+$('list').onclick=e=>{const b=e.target.closest('button');if(!b||!ready)return;const h=S.habits.find(x=>x.id===b.closest('.card').dataset.id);if(!h)return;
+ if('edit' in b.dataset)return open(h);const k=b.dataset.day;
+ if(h.log[k])delete h.log[k];else{h.log[k]=1;if(k<h.created)h.created=k}persist()};
+$('f_days').innerHTML=BY.map((d,i)=>`<label><input type="checkbox" value="${i}"> ${d}</label>`).join('');
+const boxes=()=>[...$('f_days').querySelectorAll('input')];
+function open(h){edit=h;$('dtitle').textContent=h?'Edit habit':'New habit';
+ $('f_name').value=h?h.name:'';$('f_type').value=h?h.type:'good';$('f_time').value=h?h.time:'';$('f_remind').value=h?h.remind:0;$('f_sound').value=h?h.sound:'chime';
+ boxes().forEach(c=>c.checked=!h||h.days.includes(+c.value));$('del').hidden=!h;$('del').textContent='Delete';$('dlg').showModal()}
+$('add').onclick=()=>open(null);$('cancel').onclick=()=>$('dlg').close();
+$('save').onclick=()=>{const name=$('f_name').value.trim();if(!name)return $('f_name').focus();
+ const days=boxes().filter(c=>c.checked).map(c=>+c.value),h=edit||{id:'h'+Date.now(),log:{},created:key(new Date())};
+ Object.assign(h,{name,type:$('f_type').value,time:$('f_time').value,remind:+$('f_remind').value,sound:$('f_sound').value,days:days.length?days:[0,1,2,3,4,5,6]});
+ if(!edit)S.habits.push(h);$('dlg').close();persist()};
+$('del').onclick=()=>{if($('del').textContent==='Delete')return $('del').textContent='Tap again to delete';
+ S.habits=S.habits.filter(h=>h!==edit);$('dlg').close();persist()};
+function unlock(){try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume()}catch(e){}}
+document.addEventListener('click',unlock);
+function play(kind){if(!ac)return;const notes={chime:[660,880,1320],beep:[900,900],urgent:[1200,800,1200,800,1200,800]}[kind]||[880];
+ notes.forEach((f,i)=>{const o=ac.createOscillator(),g=ac.createGain(),at=ac.currentTime+i*.25;o.frequency.value=f;g.gain.setValueAtTime(.3,at);g.gain.exponentialRampToValueAtTime(.001,at+.22);o.connect(g).connect(ac.destination);o.start(at);o.stop(at+.23)})}
+$('test').onclick=()=>{unlock();play('chime')};
+function ring(h){ringing=h;$('amsg').textContent=(h.type==='bad'?'Stay away from: ':'Time for: ')+h.name;$('alert').hidden=false;play(h.sound)}
+$('dismiss').onclick=()=>$('alert').hidden=true;
+$('snooze').onclick=()=>{$('alert').hidden=true;snoozed.push({id:ringing.id,at:Date.now()+6e5})};
+function tick(){if(!ready)return;const now=new Date(),t=key(now),m=now.getHours()*60+now.getMinutes();
+ for(const h of S.habits){if(!h.time||h.remind<0||!h.days.includes(now.getDay())||(h.type==='good'&&h.log[t]))continue;
+  const [a,b]=h.time.split(':').map(Number),at=a*60+b-h.remind,id=h.id+t+at;
+  if(m>=at&&m<at+2&&!fired[id]){fired[id]=1;ring(h)}}
+ snoozed=snoozed.filter(s=>{if(s.at>Date.now())return true;const h=S.habits.find(x=>x.id===s.id);if(h&&!(h.type==='good'&&h.log[t]))ring(h);return false});
+ if(!$('dlg').open)render()}
+$('ics').onclick=async()=>{const hs=S.habits.filter(h=>h.time&&h.remind>=0);
+ if(!hs.length)return $('status').textContent='Add a due time and alarm to a habit first.';
+ const stamp=new Date().toISOString().replace(/[-:]/g,'').slice(0,15)+'Z';let out=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//habits//EN'];
+ for(const h of hs){let i=0;while(!h.days.includes(ago(-i).getDay()))i++;
+  const name=h.name.replace(/[\\;,]/g,'\\$&'),title=(h.type==='bad'?'Avoid: ':'')+name;
+  out.push('BEGIN:VEVENT','UID:'+h.id+'@habits','DTSTAMP:'+stamp,'DTSTART:'+key(ago(-i)).replace(/-/g,'')+'T'+h.time.replace(':','')+'00','DURATION:PT5M','RRULE:FREQ=WEEKLY;BYDAY='+h.days.map(d=>BY[d]).join(','),'SUMMARY:'+title,'BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:'+title,'TRIGGER:-PT'+h.remind+'M','END:VALARM','END:VEVENT')}
+ out.push('END:VCALENDAR');
+ try{await dl.save({filename:'habits.ics',data:out.join('\r\n')})}catch(e){$('status').textContent='Calendar file was not saved.'}};
+(async()=>{try{const l=JSON.parse(localStorage.getItem(KEY));if(l&&l.habits)S=l}catch(e){}
+ let note='Saved on this device only';
+ const cloud=async()=>{const c=window.claude;if(!c)return;const [db,user]=await Promise.all([c.use('db'),c.use('user')]);if(!db||!user)return;
+  const ref=db.doc('data/users/'+await user.id()+'/state'),snap=await ref.get();
+  if(ready)return;
+  if(snap.exists){const r=JSON.parse(JSON.stringify(snap.data()));if(r.updated>S.updated)S=r}doc=ref;note='Synced with your account'};
+ await Promise.race([cloud().catch(()=>{}),new Promise(r=>setTimeout(r,8000))]);
+ ready=true;$('add').disabled=false;$('status').textContent=note;render();setInterval(tick,15000);tick();
+ if(window.claude){dl=await window.claude.use('downloads');if(dl)$('ics').hidden=false}})();
+</script></body></html>
